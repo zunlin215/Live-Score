@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>五組即時競賽計分板 - Live Scoreboard</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Google Fonts: Noto Sans TC 與 Oswald (數字專用字體) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&family=Oswald:wght@600;700&display=swap" rel="stylesheet">
+    <!-- 引入 Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['"Noto Sans TC"', 'sans-serif'],
+                        display: ['"Oswald"', '"Noto Sans TC"', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #090d16;
+            color: #f8fafc;
+            overflow-x: hidden;
+        }
+        
+        /* 數位計分板發光效果 */
+        .score-glow {
+            text-shadow: 0 0 20px rgba(255, 255, 255, 0.35);
+        }
+
+        /* 條狀圖平滑過渡動畫 */
+        .bar-transition {
+            transition: height 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), 
+                        width 0.55s cubic-bezier(0.34, 1.56, 0.64, 1),
+                        background-color 0.3s ease;
+        }
+
+        /* 隱藏數字輸入框的上下箭頭 */
+        input[type=number]::-webkit-inner-spin-button, 
+        input[type=number]::-webkit-outer-spin-button { 
+            -webkit-appearance: none; 
+            margin: 0; 
+        }
+        input[type=number] {
+            -moz-appearance: textfield;
+        }
+
+        /* 冠軍皇冠微幅浮動動畫 */
+        @keyframes floatCrown {
+            0%, 100% { transform: translateY(0px) rotate(-3deg); }
+            50% { transform: translateY(-5px) rotate(3deg); }
+        }
+        .crown-float {
+            animation: floatCrown 2.5s ease-in-out infinite;
+        }
+
+        /* 玻璃擬態面板 */
+        .glass-panel {
+            background: rgba(17, 24, 39, 0.8);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        /* 條狀圖高度自適應（確保一屏內完整顯示） */
+        .single-screen-bar-area {
+            height: clamp(200px, 34vh, 320px);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between selection:bg-amber-500 selection:text-slate-950">
+
+    <!-- 頂部導覽與控制列 -->
+    <header class="glass-panel sticky top-0 z-40 px-3 py-2 sm:px-5 border-b border-slate-800/80">
+        <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <!-- 左側：活動標題與當前環節設定 -->
+            <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-2">
+                    <div class="w-2.5 h-6 bg-amber-400 rounded-full shadow-[0_0_12px_rgba(251,191,36,0.6)]"></div>
+                    <input type="text" id="eventTitleInput" value="現場即時競賽計分板" 
+                           class="bg-transparent text-base sm:text-xl font-black tracking-wide text-white border-b border-transparent hover:border-slate-600 focus:border-amber-400 focus:outline-none px-1 transition-colors w-40 sm:w-52"
+                           title="點擊修改活動標題">
+                </div>
+
+                <!-- 當前環節 (Round / Stage) 標籤管理列 -->
+                <div id="stageTabsWrapper" class="flex flex-wrap items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-xl p-1 shadow-inner">
+                    <span class="text-xs font-bold text-amber-400 px-1.5 flex items-center gap-1 shrink-0">
+                        <i data-lucide="flag" class="w-3.5 h-3.5"></i> 環節
+                    </span>
+                    <div id="stageTabsContainer" class="flex flex-wrap items-center gap-1">
+                        <!-- 由 JS 動態生成環節標籤 -->
+                    </div>
+                    <button onclick="openNewStageModal()" class="ml-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-2 py-1 rounded-lg flex items-center gap-1 transition-transform active:scale-95 shrink-0" title="新增下一個競賽環節">
+                        <i data-lucide="plus" class="w-3.5 h-3.5"></i> 新環節
+                    </button>
+                </div>
+            </div>
+
+            <!-- 右側：功能工具列 -->
+            <div class="flex flex-wrap items-center gap-1.5">
+                <button id="undoBtn" onclick="undoLastAction()" disabled class="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:pointer-events-none text-slate-200 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-slate-700 flex items-center gap-1 transition-all" title="復原上一步分數">
+                    <i data-lucide="undo-2" class="w-3.5 h-3.5 text-amber-400"></i>
+                    <span class="hidden sm:inline">復原</span>
+                </button>
+
+                <button id="toggleSplitModeBtn" onclick="toggleSplitMode()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-slate-700 flex items-center gap-1 transition-all" title="切換為適合放在螢幕右側的窄版並排模式">
+                    <i data-lucide="columns-2" class="w-3.5 h-3.5 text-emerald-400"></i>
+                    <span id="splitModeText">PPT並排窄版</span>
+                </button>
+
+                <button id="toggleOrientationBtn" onclick="toggleOrientation()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-slate-700 flex items-center gap-1 transition-all" title="切換垂直/水平條狀圖">
+                    <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 text-sky-400"></i>
+                    <span id="orientationText" class="hidden md:inline">水平圖表</span>
+                </button>
+
+                <button id="toggleSortBtn" onclick="toggleSortOrder()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-slate-700 flex items-center gap-1 transition-all" title="依總分自動排序或固定組別順序">
+                    <i data-lucide="arrow-up-down" class="w-3.5 h-3.5 text-purple-400"></i>
+                    <span id="sortText" class="hidden md:inline">固定順序</span>
+                </button>
+
+                <button id="projectionModeBtn" onclick="toggleProjectionMode()" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-2.5 py-1.5 rounded-xl shadow-lg shadow-indigo-600/30 flex items-center gap-1 transition-all" title="隱藏操作按鈕，純展示畫面">
+                    <i data-lucide="monitor" class="w-3.5 h-3.5"></i>
+                    <span id="projectionText">純淨投影</span>
+                </button>
+
+                <button onclick="openResetModal()" class="bg-rose-950/70 hover:bg-rose-900 text-rose-300 text-xs font-bold p-1.5 rounded-xl border border-rose-800/60 transition-all" title="全部歸零重置">
+                    <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主內容區 -->
+    <main id="mainContainer" class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-5 py-3 flex flex-col gap-3">
+        
+        <!-- 當前環節大型狀態橫幅 -->
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-r from-slate-900 via-slate-800/90 to-slate-900 border border-slate-700/70 rounded-2xl px-4 py-2 shadow-lg">
+            <div class="flex items-center gap-2.5">
+                <span class="relative flex h-2.5 w-2.5">
+                    <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                </span>
+                <span class="text-xs font-bold tracking-wider uppercase text-emerald-400">LIVE</span>
+                <span class="text-slate-600">|</span>
+                <div class="flex items-center gap-1.5">
+                    <h2 id="bannerStageTitle" onclick="startInlineEditStage(appState.currentStageIndex)" 
+                        class="text-base sm:text-lg font-black text-white tracking-wide cursor-pointer hover:text-amber-300 border-b border-dashed border-slate-600 hover:border-amber-400 transition-colors"
+                        title="點擊直接修改環節名稱">第一環節</h2>
+                </div>
+            </div>
+            <div class="flex items-center gap-3 text-xs text-slate-400">
+                <span>共 <strong id="totalStagesCount" class="text-amber-400 font-display text-sm">1</strong> 個環節</span>
+                <span class="hidden sm:inline text-slate-600">•</span>
+                <span class="hidden sm:inline">點擊組名或分數可隨時編輯</span>
+            </div>
+        </div>
+
+        <!-- 核心視覺區：即時動態條狀圖 (內建單一螢幕快速加扣分控制) -->
+        <section class="glass-panel rounded-3xl p-3 sm:p-5 shadow-2xl border border-slate-800 flex flex-col justify-between">
+            <!-- 條狀圖畫布容器 -->
+            <div id="chartContainer" class="w-full">
+                <!-- 由 JS 動態生成垂直或水平條狀圖 -->
+            </div>
+        </section>
+
+        <!-- 各環節累積分數明細表 (讓台下觀眾清楚看到每個環節的得分與累積總分) -->
+        <section id="breakdownSection" class="glass-panel rounded-2xl p-3 sm:p-4 border border-slate-800/90 shadow-xl">
+            <div class="flex items-center justify-between mb-2">
+                <h3 class="text-xs sm:text-sm font-black text-slate-200 flex items-center gap-1.5">
+                    <i data-lucide="table-2" class="w-4 h-4 text-amber-400"></i>
+                    各環節得分與累積總分明細
+                </h3>
+                <span class="text-[11px] text-slate-400">點擊表格內數字可直接微調該環節分數</span>
+            </div>
+            <div class="overflow-x-auto rounded-xl border border-slate-800">
+                <table class="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead id="breakdownTableHead" class="bg-slate-900/90 text-slate-300 border-b border-slate-700/80">
+                        <!-- 由 JS 動態生成表頭 -->
+                    </thead>
+                    <tbody id="breakdownTableBody" class="divide-y divide-slate-800/70 bg-slate-950/40">
+                        <!-- 由 JS 動態生成各組數據列 -->
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- 彈窗 1：新增競賽環節 -->
+    <div id="newStageModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-lg font-black text-white flex items-center gap-2">
+                    <i data-lucide="flag" class="w-5 h-5 text-amber-400"></i> 新增競賽環節
+                </h3>
+                <button onclick="closeNewStageModal()" class="text-slate-400 hover:text-white p-1">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-400 mb-3">新增環節後，先前累積的分數會完整保留，並開啟新一輪計分欄位。</p>
+            <input type="text" id="newStageNameInput" placeholder="例如：第二環節、搶答賽" 
+                   class="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-white font-bold text-sm focus:outline-none mb-4"
+                   onkeydown="if(event.key === 'Enter') confirmNewStage()">
+            <div class="flex justify-end gap-2">
+                <button onclick="closeNewStageModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800">取消</button>
+                <button onclick="confirmNewStage()" class="px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-lg">建立環節</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 2：全部重置確認 -->
+    <div id="resetModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-rose-800/70 rounded-2xl max-w-md w-full p-5 shadow-2xl">
+            <h3 class="text-lg font-black text-rose-400 flex items-center gap-2 mb-2">
+                <i data-lucide="alert-triangle" class="w-5 h-5"></i> 確定要全部歸零重置嗎？
+            </h3>
+            <p class="text-xs text-slate-300 mb-4 leading-relaxed">此操作將會清空所有環節的得分紀錄並恢復為單一「第一環節」，隊伍名稱將會保留。</p>
+            <div class="flex justify-end gap-2">
+                <button onclick="closeResetModal()" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800">取消</button>
+                <button onclick="confirmResetAll()" class="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white">確定歸零</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 3：刪除單一環節確認 -->
+    <div id="deleteStageModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl">
+            <h3 class="text-base font-black text-white mb-2">確定刪除此環節？</h3>
+            <p id="deleteStageDesc" class="text-xs text-slate-400 mb-4">刪除後該環節的分數將會從總分中扣除。</p>
+            <div class="flex justify-end gap-2">
+                <button onclick="closeDeleteStageModal()" class="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800">取消</button>
+                <button onclick="confirmDeleteStage()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white">確定刪除</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 輕量提示氣泡 (Toast) -->
+    <div id="toastNotification" class="fixed bottom-5 right-5 bg-slate-800 border border-slate-600 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-2xl transform translate-y-20 opacity-0 transition-all duration-300 z-50 flex items-center gap-2">
+        <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+        <span id="toastMessage">已更新分數</span>
+    </div>
+
+    <script>
+        // 五組專屬高對比視覺配色
+        const TEAM_THEMES = [
+            { id: 0, name: '第一組', bg: 'bg-rose-500', gradient: 'from-rose-600 to-rose-400', border: 'border-rose-500/50', text: 'text-rose-400', shadow: 'shadow-rose-500/30', badge: 'bg-rose-500/20 text-rose-300' },
+            { id: 1, name: '第二組', bg: 'bg-sky-500', gradient: 'from-sky-600 to-sky-400', border: 'border-sky-500/50', text: 'text-sky-400', shadow: 'shadow-sky-500/30', badge: 'bg-sky-500/20 text-sky-300' },
+            { id: 2, name: '第三組', bg: 'bg-emerald-500', gradient: 'from-emerald-600 to-emerald-400', border: 'border-emerald-500/50', text: 'text-emerald-400', shadow: 'shadow-emerald-500/30', badge: 'bg-emerald-500/20 text-emerald-300' },
+            { id: 3, name: '第四組', bg: 'bg-amber-500', gradient: 'from-amber-600 to-amber-400', border: 'border-amber-500/50', text: 'text-amber-400', shadow: 'shadow-amber-500/30', badge: 'bg-amber-500/20 text-amber-300' },
+            { id: 4, name: '第五組', bg: 'bg-purple-500', gradient: 'from-purple-600 to-purple-400', border: 'border-purple-500/50', text: 'text-purple-400', shadow: 'shadow-purple-500/30', badge: 'bg-purple-500/20 text-purple-300' }
+        ];
+
+        // 中文數字對照，用於自動命名新環節
+        const CHINESE_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+        // 應用程式核心狀態
+        let appState = {
+            eventTitle: '現場即時競賽計分板',
+            teams: TEAM_THEMES.map(t => ({ id: t.id, name: t.name })),
+            stages: [
+                { name: '第一環節', scores: [0, 0, 0, 0, 0] }
+            ],
+            currentStageIndex: 0,
+            orientation: 'vertical', // 'vertical' 或 'horizontal'
+            sortByScore: false,
+            projectionMode: false,
+            splitMode: false, // PPT 並排窄版模式
+            history: [] // 復原歷史紀錄
+        };
+
+        let stageIndexToDelete = null;
+
+        // 初始化載入本地儲存狀態
+        function initApp() {
+            try {
+                const saved = localStorage.getItem('live_scoreboard_5teams_v2');
+                if (saved) {
+                    const parsed = JSON.parse(saved);
+                    if (parsed && Array.isArray(parsed.stages) && parsed.stages.length > 0) {
+                        appState = { ...appState, ...parsed };
+                    }
+                }
+            } catch (e) {
+                console.warn('無法讀取本地存檔，使用預設狀態', e);
+            }
+
+            document.getElementById('eventTitleInput').value = appState.eventTitle;
+            document.getElementById('eventTitleInput').addEventListener('input', (e) => {
+                appState.eventTitle = e.target.value;
+                saveState();
+            });
+
+            renderAll();
+        }
+
+        // 儲存狀態至 LocalStorage
+        function saveState() {
+            try {
+                localStorage.setItem('live_scoreboard_5teams_v2', JSON.stringify(appState));
+            } catch (e) {
+                console.warn('存檔失敗', e);
+            }
+        }
+
+        // 儲存復原點
+        function pushHistory() {
+            const snapshot = JSON.stringify({
+                stages: appState.stages,
+                currentStageIndex: appState.currentStageIndex
+            });
+            appState.history.push(snapshot);
+            if (appState.history.length > 25) appState.history.shift();
+            updateUndoButton();
+        }
+
+        function undoLastAction() {
+            if (appState.history.length === 0) return;
+            const prev = JSON.parse(appState.history.pop());
+            appState.stages = prev.stages;
+            appState.currentStageIndex = Math.min(prev.currentStageIndex, appState.stages.length - 1);
+            saveState();
+            renderAll();
+            showToast('已復原上一步操作');
+        }
+
+        function updateUndoButton() {
+            const btn = document.getElementById('undoBtn');
+            if (btn) btn.disabled = appState.history.length === 0;
+        }
+
+        // 計算各組累積總分
+        function getTotalScores() {
+            return appState.teams.map((_, teamIdx) => {
+                return appState.stages.reduce((sum, stage) => sum + (Number(stage.scores[teamIdx]) || 0), 0);
+            });
+        }
+
+        // 加扣分數 (針對當前選定環節)
+        function adjustScore(teamIdx, delta) {
+            if (!delta || isNaN(delta)) return;
+            pushHistory();
+            const currentStage = appState.stages[appState.currentStageIndex];
+            currentStage.scores[teamIdx] = (Number(currentStage.scores[teamIdx]) || 0) + Number(delta);
+            saveState();
+            renderAll();
+            const sign = delta > 0 ? `+${delta}` : `${delta}`;
+            showToast(`${appState.teams[teamIdx].name} (${currentStage.name}) ${sign} 分`);
+        }
+
+        // 透過自訂輸入框加扣分
+        function applyCustomInput(teamIdx, multiplier = 1) {
+            const inputEl = document.getElementById(`customInput_${teamIdx}`);
+            if (!inputEl) return;
+            const val = parseInt(inputEl.value, 10);
+            if (isNaN(val) || val === 0) {
+                inputEl.focus();
+                return;
+            }
+            adjustScore(teamIdx, val * multiplier);
+            inputEl.value = '';
+        }
+
+        // 直接修改某環節特定組別分數
+        function updateDirectStageScore(stageIdx, teamIdx, newValue) {
+            const parsed = parseInt(newValue, 10);
+            const finalVal = isNaN(parsed) ? 0 : parsed;
+            if (appState.stages[stageIdx].scores[teamIdx] === finalVal) return;
+            pushHistory();
+            appState.stages[stageIdx].scores[teamIdx] = finalVal;
+            saveState();
+            renderAll();
+            showToast('已更新環節分數');
+        }
+
+        // 修改隊伍名稱
+        function updateTeamName(teamIdx, newName) {
+            const trimmed = newName.trim();
+            if (!trimmed) {
+                renderAll();
+                return;
+            }
+            appState.teams[teamIdx].name = trimmed;
+            saveState();
+            renderBreakdownTable();
+        }
+
+        // 切換當前環節
+        function switchStage(idx) {
+            if (idx < 0 || idx >= appState.stages.length) return;
+            appState.currentStageIndex = idx;
+            saveState();
+            renderAll();
+        }
+
+        // 行內編輯環節名稱
+        function startInlineEditStage(stageIdx) {
+            const stage = appState.stages[stageIdx];
+            if (!stage) return;
+            const bannerEl = document.getElementById('bannerStageTitle');
+            if (!bannerEl) return;
+
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = stage.name;
+            input.className = 'bg-slate-950 text-amber-300 font-black text-base sm:text-lg px-2 py-0.5 rounded-lg border border-amber-400 focus:outline-none w-44 sm:w-56';
+            
+            const commitEdit = () => {
+                const val = input.value.trim();
+                if (val) {
+                    appState.stages[stageIdx].name = val;
+                    saveState();
+                }
+                renderAll();
+            };
+
+            input.addEventListener('blur', commitEdit);
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') commitEdit();
+                if (e.key === 'Escape') renderAll();
+            });
+
+            bannerEl.replaceWith(input);
+            input.focus();
+            input.select();
+        }
+
+        // 彈窗：新增環節
+        function openNewStageModal() {
+            const nextNum = appState.stages.length + 1;
+            const defaultName = nextNum <= 10 ? `第${CHINESE_NUMS[nextNum - 1]}環節` : `第 ${nextNum} 環節`;
+            const input = document.getElementById('newStageNameInput');
+            input.value = defaultName;
+            document.getElementById('newStageModal').classList.remove('hidden');
+            document.getElementById('newStageModal').classList.add('flex');
+            setTimeout(() => { input.focus(); input.select(); }, 50);
+        }
+
+        function closeNewStageModal() {
+            document.getElementById('newStageModal').classList.add('hidden');
+            document.getElementById('newStageModal').classList.remove('flex');
+        }
+
+        function confirmNewStage() {
+            const name = document.getElementById('newStageNameInput').value.trim();
+            if (!name) return;
+            pushHistory();
+            appState.stages.push({
+                name: name,
+                scores: [0, 0, 0, 0, 0]
+            });
+            appState.currentStageIndex = appState.stages.length - 1;
+            saveState();
+            closeNewStageModal();
+            renderAll();
+            showToast(`已建立「${name}」`);
+        }
+
+        // 刪除環節彈窗
+        function requestDeleteStage(e, idx) {
+            e.stopPropagation();
+            if (appState.stages.length <= 1) return;
+            stageIndexToDelete = idx;
+            document.getElementById('deleteStageDesc').textContent = `確定要刪除「${appState.stages[idx].name}」嗎？該環節的得分將會一併移除。`;
+            document.getElementById('deleteStageModal').classList.remove('hidden');
+            document.getElementById('deleteStageModal').classList.add('flex');
+        }
+
+        function closeDeleteStageModal() {
+            stageIndexToDelete = null;
+            document.getElementById('deleteStageModal').classList.add('hidden');
+            document.getElementById('deleteStageModal').classList.remove('flex');
+        }
+
+        function confirmDeleteStage() {
+            if (stageIndexToDelete === null || appState.stages.length <= 1) return;
+            pushHistory();
+            const removedName = appState.stages[stageIndexToDelete].name;
+            appState.stages.splice(stageIndexToDelete, 1);
+            if (appState.currentStageIndex >= appState.stages.length) {
+                appState.currentStageIndex = appState.stages.length - 1;
+            }
+            saveState();
+            closeDeleteStageModal();
+            renderAll();
+            showToast(`已刪除「${removedName}」`);
+        }
+
+        // 重置彈窗
+        function openResetModal() {
+            document.getElementById('resetModal').classList.remove('hidden');
+            document.getElementById('resetModal').classList.add('flex');
+        }
+
+        function closeResetModal() {
+            document.getElementById('resetModal').classList.add('hidden');
+            document.getElementById('resetModal').classList.remove('flex');
+        }
+
+        function confirmResetAll() {
+            pushHistory();
+            appState.stages = [{ name: '第一環節', scores: [0, 0, 0, 0, 0] }];
+            appState.currentStageIndex = 0;
+            saveState();
+            closeResetModal();
+            renderAll();
+            showToast('所有分數已歸零重置');
+        }
+
+        // 切換圖表方向
+        function toggleOrientation() {
+            appState.orientation = appState.orientation === 'vertical' ? 'horizontal' : 'vertical';
+            saveState();
+            renderAll();
+        }
+
+        // 切換排序方式
+        function toggleSortOrder() {
+            appState.sortByScore = !appState.sortByScore;
+            saveState();
+            renderAll();
+        }
+
+        // 切換 PPT 並排窄版模式 (適合左邊放PPT、右邊放記分板)
+        function toggleSplitMode() {
+            appState.splitMode = !appState.splitMode;
+            if (appState.splitMode) {
+                appState.orientation = 'horizontal'; // 並排窄版時自動切為水平條狀圖更易閱讀
+            }
+            saveState();
+            renderAll();
+            showToast(appState.splitMode ? '已切換為 PPT 並排窄版模式' : '已恢復標準寬螢幕模式');
+        }
+
+        // 切換純淨投影模式
+        function toggleProjectionMode() {
+            appState.projectionMode = !appState.projectionMode;
+            renderAll();
+        }
+
+        // 顯示提示氣泡
+        let toastTimer = null;
+        function showToast(msg) {
+            const toast = document.getElementById('toastNotification');
+            document.getElementById('toastMessage').textContent = msg;
+            toast.classList.remove('translate-y-20', 'opacity-0');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('translate-y-20', 'opacity-0');
+            }, 2000);
+        }
+
+        // 總渲染函式
+        function renderAll() {
+            updateUndoButton();
+            renderStageTabs();
+            updateControlButtonsUI();
+            renderChart();
+            renderBreakdownTable();
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function updateControlButtonsUI() {
+            document.getElementById('orientationText').textContent = appState.orientation === 'vertical' ? '水平圖表' : '垂直圖表';
+            document.getElementById('sortText').textContent = appState.sortByScore ? '依分數排名' : '固定順序';
+            
+            const splitBtn = document.getElementById('toggleSplitModeBtn');
+            const splitText = document.getElementById('splitModeText');
+            const mainContainer = document.getElementById('mainContainer');
+            if (appState.splitMode) {
+                splitBtn.classList.add('bg-emerald-600', 'text-white', 'border-emerald-500');
+                splitBtn.classList.remove('bg-slate-800', 'text-slate-200');
+                splitText.textContent = '退出窄版';
+                mainContainer.classList.remove('max-w-7xl');
+                mainContainer.classList.add('max-w-xl');
+            } else {
+                splitBtn.classList.remove('bg-emerald-600', 'text-white', 'border-emerald-500');
+                splitBtn.classList.add('bg-slate-800', 'text-slate-200');
+                splitText.textContent = 'PPT並排窄版';
+                mainContainer.classList.add('max-w-7xl');
+                mainContainer.classList.remove('max-w-xl');
+            }
+
+            const projBtn = document.getElementById('projectionModeBtn');
+            const projText = document.getElementById('projectionText');
+            if (appState.projectionMode) {
+                projBtn.classList.replace('bg-indigo-600', 'bg-amber-500');
+                projBtn.classList.replace('text-white', 'text-slate-950');
+                projText.textContent = '返回操作';
+            } else {
+                projBtn.classList.replace('bg-amber-500', 'bg-indigo-600');
+                projBtn.classList.replace('text-slate-950', 'text-white');
+                projText.textContent = '純淨投影';
+            }
+        }
+
+        // 渲染頂部環節標籤與橫幅標題
+        function renderStageTabs() {
+            const container = document.getElementById('stageTabsContainer');
+            const bannerTitle = document.getElementById('bannerStageTitle');
+            const totalCountEl = document.getElementById('totalStagesCount');
+
+            totalCountEl.textContent = appState.stages.length;
+            const activeStage = appState.stages[appState.currentStageIndex] || appState.stages[0];
+            bannerTitle.textContent = activeStage.name;
+
+            container.innerHTML = appState.stages.map((stage, idx) => {
+                const isActive = idx === appState.currentStageIndex;
+                const activeClasses = isActive
+                    ? 'bg-amber-400/20 text-amber-300 border-amber-400/60 shadow-sm'
+                    : 'bg-slate-800/70 text-slate-400 border-transparent hover:text-slate-200 hover:bg-slate-800';
+
+                const deleteBtn = appState.stages.length > 1
+                    ? `<button onclick="requestDeleteStage(event, ${idx})" class="ml-1 text-slate-400 hover:text-rose-400 rounded px-0.5 transition-colors" title="刪除此環節">×</button>`
+                    : '';
+
+                return `
+                    <div onclick="switchStage(${idx})" 
+                         ondblclick="startInlineEditStage(${idx})"
+                         class="cursor-pointer select-none px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1 transition-all ${activeClasses}">
+                        <span>${escapeHtml(stage.name)}</span>
+                        ${isActive ? `<button onclick="event.stopPropagation(); startInlineEditStage(${idx})" class="text-amber-300/80 hover:text-white ml-0.5" title="編輯環節名稱"><i data-lucide="pencil" class="w-3 h-3"></i></button>` : ''}
+                        ${deleteBtn}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // 渲染核心動態條狀圖 (含整合式單螢幕計分按鈕)
+        function renderChart() {
+            const container = document.getElementById('chartContainer');
+            const totalScores = getTotalScores();
+            const currentStageScores = appState.stages[appState.currentStageIndex].scores;
+
+            // 計算最大值供比例尺使用 (若全為 0 則基準設為 100)
+            const maxScore = Math.max(...totalScores, 10);
+            const highestScore = Math.max(...totalScores);
+
+            // 建立排序後的索引陣列
+            let indices = [0, 1, 2, 3, 4];
+            if (appState.sortByScore) {
+                indices.sort((a, b) => totalScores[b] - totalScores[a]);
+            }
+
+            // 水平條狀圖模式 (最適合 PPT 並排窄版或長名稱)
+            if (appState.orientation === 'horizontal') {
+                container.innerHTML = `
+                    <div class="flex flex-col gap-3">
+                        ${indices.map((teamIdx) => {
+                            const theme = TEAM_THEMES[teamIdx];
+                            const total = totalScores[teamIdx];
+                            const stageVal = currentStageScores[teamIdx] || 0;
+                            const pct = total <= 0 ? 0 : Math.max(4, Math.min(100, (total / maxScore) * 100));
+                            const isLeader = total > 0 && total === highestScore;
+
+                            return `
+                                <div class="bg-slate-900/75 border ${isLeader ? 'border-amber-400/60 shadow-lg shadow-amber-500/10' : 'border-slate-800'} rounded-2xl p-2.5 sm:p-3 transition-all">
+                                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                                        <div class="flex items-center gap-2 min-w-0">
+                                            ${isLeader ? `<span class="text-amber-400 crown-float shrink-0"><i data-lucide="crown" class="w-4 h-4 fill-amber-400"></i></span>` : `<span class="w-2.5 h-2.5 rounded-full ${theme.bg} shrink-0"></span>`}
+                                            <input type="text" value="${escapeHtml(appState.teams[teamIdx].name)}" 
+                                                   onchange="updateTeamName(${teamIdx}, this.value)"
+                                                   class="bg-transparent font-black text-sm sm:text-base text-white focus:outline-none focus:border-b focus:border-amber-400 truncate w-24 sm:w-32">
+                                            <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${theme.badge} shrink-0">
+                                                本環節 ${stageVal >= 0 ? '+' + stageVal : stageVal}
+                                            </span>
+                                        </div>
+                                        <div class="font-display text-2xl sm:text-3xl font-black text-white score-glow tracking-tight">
+                                            ${total} <span class="text-xs font-sans font-bold text-slate-400">分</span>
+                                        </div>
+                                    </div>
+
+                                    <!-- 水平進度條 -->
+                                    <div class="w-full h-5 sm:h-6 bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-800/90">
+                                        <div class="h-full rounded-full bg-gradient-to-r ${theme.gradient} bar-transition shadow-md" style="width: ${pct}%"></div>
+                                    </div>
+
+                                    <!-- 操作列 (非投影模式顯示) -->
+                                    ${!appState.projectionMode ? renderTeamControlStrip(teamIdx, true) : ''}
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                `;
+                return;
+            }
+
+            // 垂直柱狀圖模式 (預設大螢幕對戰視角)
+            container.innerHTML = `
+                <div class="grid grid-cols-5 gap-2 sm:gap-4 items-end">
+                    ${indices.map((teamIdx) => {
+                        const theme = TEAM_THEMES[teamIdx];
+                        const total = totalScores[teamIdx];
+                        const stageVal = currentStageScores[teamIdx] || 0;
+                        const pct = total <= 0 ? 2 : Math.max(5, Math.min(100, (total / maxScore) * 100));
+                        const isLeader = total > 0 && total === highestScore;
+
+                        return `
+                            <div class="flex flex-col items-center bg-slate-900/60 border ${isLeader ? 'border-amber-400/60 bg-slate-900/90' : 'border-slate-800/80'} rounded-2xl p-2 sm:p-3 transition-all">
+                                <!-- 隊伍名稱與本環節得分徽章 -->
+                                <div class="w-full text-center mb-1">
+                                    <input type="text" value="${escapeHtml(appState.teams[teamIdx].name)}" 
+                                           onchange="updateTeamName(${teamIdx}, this.value)"
+                                           class="w-full text-center bg-transparent font-black text-xs sm:text-base text-white border-b border-transparent hover:border-slate-600 focus:border-amber-400 focus:outline-none truncate"
+                                           title="點擊修改組別名稱">
+                                    <div class="mt-1 inline-block text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full ${theme.badge}">
+                                        本輪 ${stageVal >= 0 ? '+' + stageVal : stageVal}
+                                    </div>
+                                </div>
+
+                                <!-- 垂直長條舞台區 -->
+                                <div class="w-full single-screen-bar-area flex flex-col justify-end items-center relative pt-8 pb-1">
+                                    <!-- 總分數字與冠軍皇冠 -->
+                                    <div class="flex flex-col items-center mb-1.5 z-10 transition-all">
+                                        ${isLeader ? `<i data-lucide="crown" class="w-5 h-5 sm:w-6 sm:h-6 text-amber-400 fill-amber-400 crown-float mb-0.5"></i>` : ''}
+                                        <span class="font-display text-2xl sm:text-4xl font-black text-white score-glow leading-none">
+                                            ${total}
+                                        </span>
+                                    </div>
+
+                                    <!-- 動態長條柱體 -->
+                                    <div class="w-11/12 sm:w-3/4 max-w-[84px] rounded-t-xl bg-gradient-to-t ${theme.gradient} bar-transition shadow-lg ${theme.shadow} relative overflow-hidden"
+                                         style="height: ${pct}%">
+                                        <div class="absolute inset-0 bg-gradient-to-r from-white/20 to-transparent w-1/3"></div>
+                                    </div>
+                                </div>
+
+                                <!-- 底部基線 -->
+                                <div class="w-full h-1 rounded-full ${theme.bg} opacity-70 mb-2"></div>
+
+                                <!-- 整合式單一螢幕快速計分控制區 -->
+                                ${!appState.projectionMode ? renderTeamControlStrip(teamIdx, false) : ''}
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        }
+
+        // 生成單組快速加減分按鈕與自訂輸入框
+        function renderTeamControlStrip(teamIdx, isCompactRow) {
+            if (isCompactRow) {
+                return `
+                    <div class="mt-2 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="flex items-center gap-1">
+                            <button onclick="adjustScore(${teamIdx}, -10)" class="bg-slate-800 hover:bg-rose-950 text-rose-300 border border-slate-700 text-xs font-bold px-2 py-1 rounded-lg active:scale-95 transition">-10</button>
+                            <button onclick="adjustScore(${teamIdx}, 10)" class="bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-bold px-2.5 py-1 rounded-lg active:scale-95 transition">+10</button>
+                            <button onclick="adjustScore(${teamIdx}, 20)" class="bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-bold px-2.5 py-1 rounded-lg active:scale-95 transition">+20</button>
+                            <button onclick="adjustScore(${teamIdx}, 50)" class="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black px-2.5 py-1 rounded-lg active:scale-95 transition">+50</button>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <input type="number" id="customInput_${teamIdx}" placeholder="分數" 
+                                   onkeydown="if(event.key === 'Enter') applyCustomInput(${teamIdx}, 1)"
+                                   class="w-16 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2 py-1 text-xs text-center font-bold text-white focus:outline-none">
+                            <button onclick="applyCustomInput(${teamIdx}, 1)" class="bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold px-2 py-1 rounded-lg active:scale-95 transition" title="加上輸入分數">+</button>
+                            <button onclick="applyCustomInput(${teamIdx}, -1)" class="bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold px-2 py-1 rounded-lg active:scale-95 transition" title="扣除輸入分數">-</button>
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="w-full flex flex-col gap-1.5 pt-1">
+                    <!-- 快捷按鈕列 -->
+                    <div class="grid grid-cols-3 gap-1">
+                        <button onclick="adjustScore(${teamIdx}, 10)" class="bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-black py-1.5 rounded-lg active:scale-95 transition shadow">+10</button>
+                        <button onclick="adjustScore(${teamIdx}, 20)" class="bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-black py-1.5 rounded-lg active:scale-95 transition shadow">+20</button>
+                        <button onclick="adjustScore(${teamIdx}, 50)" class="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black py-1.5 rounded-lg active:scale-95 transition shadow">+50</button>
+                    </div>
+                    <!-- 自訂數字輸入與加減 -->
+                    <div class="flex items-center gap-1">
+                        <button onclick="adjustScore(${teamIdx}, -10)" class="bg-slate-800 hover:bg-rose-950 text-rose-300 border border-slate-700 text-[11px] font-bold px-1.5 py-1.5 rounded-lg active:scale-95 transition shrink-0" title="扣 10 分">-10</button>
+                        <input type="number" id="customInput_${teamIdx}" placeholder="自訂" 
+                               onkeydown="if(event.key === 'Enter') applyCustomInput(${teamIdx}, 1)"
+                               class="w-full min-w-0 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-1 py-1 text-xs text-center font-bold text-white focus:outline-none">
+                        <button onclick="applyCustomInput(${teamIdx}, 1)" class="bg-sky-600 hover:bg-sky-500 text-white text-xs font-black px-2 py-1.5 rounded-lg active:scale-95 transition shrink-0" title="加上輸入分數">+</button>
+                        <button onclick="applyCustomInput(${teamIdx}, -1)" class="bg-rose-700 hover:bg-rose-600 text-white text-xs font-black px-2 py-1.5 rounded-lg active:scale-95 transition shrink-0" title="扣除輸入分數">-</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // 渲染各環節得分與累積總分明細表
+        function renderBreakdownTable() {
+            const thead = document.getElementById('breakdownTableHead');
+            const tbody = document.getElementById('breakdownTableBody');
+            const totalScores = getTotalScores();
+
+            // 表頭：組別 | 第一環節 | 第二環節 ... | 累積總分
+            thead.innerHTML = `
+                <tr>
+                    <th class="py-2 px-3 font-black text-slate-300 whitespace-nowrap">參賽組別</th>
+                    ${appState.stages.map((stage, idx) => {
+                        const isCurrent = idx === appState.currentStageIndex;
+                        return `
+                            <th class="py-2 px-3 text-center font-bold whitespace-nowrap ${isCurrent ? 'text-amber-400 bg-amber-400/10' : 'text-slate-400'}">
+                                <span onclick="switchStage(${idx})" class="cursor-pointer hover:underline">${escapeHtml(stage.name)}</span>
+                            </th>
+                        `;
+                    }).join('')}
+                    <th class="py-2 px-3 text-right font-black text-white whitespace-nowrap bg-slate-800/60">累積總分</th>
+                </tr>
+            `;
+
+            // 表身：五組資料
+            tbody.innerHTML = appState.teams.map((team, teamIdx) => {
+                const theme = TEAM_THEMES[teamIdx];
+                return `
+                    <tr class="hover:bg-slate-800/40 transition-colors">
+                        <td class="py-2 px-3 font-bold text-white whitespace-nowrap flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full ${theme.bg} shrink-0"></span>
+                            <span>${escapeHtml(team.name)}</span>
+                        </td>
+                        ${appState.stages.map((stage, stageIdx) => {
+                            const val = stage.scores[teamIdx] || 0;
+                            const isCurrent = stageIdx === appState.currentStageIndex;
+                            return `
+                                <td class="py-1.5 px-2 text-center ${isCurrent ? 'bg-amber-400/5' : ''}">
+                                    <input type="number" value="${val}"
+                                           onchange="updateDirectStageScore(${stageIdx}, ${teamIdx}, this.value)"
+                                           class="w-16 text-center bg-transparent hover:bg-slate-800 focus:bg-slate-950 border border-transparent focus:border-amber-400 rounded px-1 py-0.5 font-display font-bold text-slate-200 focus:outline-none">
+                                </td>
+                            `;
+                        }).join('')}
+                        <td class="py-2 px-3 text-right font-display text-base sm:text-lg font-black text-amber-300 bg-slate-800/30">
+                            ${totalScores[teamIdx]}
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        // HTML 跳脫防護
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        window.onload = initApp;
+    </script>
+</body>
+</html>
